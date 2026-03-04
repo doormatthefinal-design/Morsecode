@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PH-GLOBAL CIVILIAN HUB</title>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <style>
+        :root { --neon: #00ff41; --bg: #050505; }
+        body { background: var(--bg); color: var(--neon); font-family: 'JetBrains Mono', monospace; margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; }
+        .station-card { width: 90%; max-width: 600px; border: 2px solid var(--neon); padding: 25px; border-radius: 12px; background: #0a0a0a; box-shadow: 0 0 40px rgba(0, 255, 65, 0.1); }
+        .lcd { background: #000; height: 140px; border: 1px solid #222; margin: 15px 0; padding: 15px; border-radius: 5px; overflow-y: auto; }
+        #translated-text { font-size: 2.2rem; color: #fff; text-shadow: 0 0 8px var(--neon); display: block; min-height: 2.5rem; }
+        #raw-morse { font-size: 1rem; color: var(--neon); opacity: 0.6; }
+        .key-button { width: 100%; height: 140px; background: #1a1a1a; border: 4px outset #333; color: var(--neon); font-size: 1.5rem; font-weight: bold; cursor: pointer; border-radius: 10px; -webkit-tap-highlight-color: transparent; }
+        .key-button:active { background: #002200; border-style: inset; }
+        .meta-info { display: flex; justify-content: space-between; font-size: 0.7rem; color: #444; margin-top: 10px; }
+        #peer-list { color: #888; font-style: italic; font-size: 0.65rem; margin-top: 5px; }
+    </style>
+</head>
+<body>
+
+<div class="station-card">
+    <div class="meta-info">
+        <span>FREQ: 7.040 MHZ (CIV)</span>
+        <span>ID: <b id="my-id">---</b></span>
+    </div>
+
+    <div class="lcd">
+        <span id="translated-text">SCANNING...</span>
+        <div id="raw-morse"></div>
+    </div>
+
+    <button id="keyer" class="key-button">HOLD TO KEY (CW)</button>
+    
+    <div class="meta-info">
+        <span id="status">STATUS: INITIALIZING</span>
+        <span id="count">NODES: 0</span>
+    </div>
+    <div id="peer-list">Searching for other stations...</div>
+</div>
+
+<script>
+    const MORSE_DATA = { '.-':'A','-...':'B','-.-.':'C','-..':'D','.':'E','..-.':'F','--.':'G','....':'H','..':'I','.---':'J','-.-':'K','.-..':'L','--':'M','-.':'N','---':'O','.--.':'P','--.-':'Q','.-.':'R','...':'S','-':'T','..-':'U','...-':'V','.--':'W','-..-':'X','-.--':'Y','--..':'Z','-----':'0','.----':'1','..---':'2','...--':'3','....-':'4','.....':'5','/':' ' };
+
+    // 1. AUTO-DISCOVERY SETUP
+    // We use a specific prefix to identify people on our "network"
+    const prefix = "PH_CIV_BAND_";
+    const myId = prefix + Math.floor(Math.random() * 1000);
+    const peer = new Peer(myId);
+    let connections = [];
+    let audioCtx;
+
+    peer.on('open', (id) => {
+        document.getElementById('my-id').innerText = id;
+        document.getElementById('translated-text').innerText = "RX READY";
+        document.getElementById('status').innerText = "STATUS: LISTENING";
+        
+        // AUTO-SCAN: Try to find peers 0-9 for demo (In reality, you'd use a signaling list)
+        scanForPeers();
+    });
+
+    // 2. RECEIVE SIGNALS
+    peer.on('connection', (conn) => {
+        setupConn(conn);
+    });
+
+    function setupConn(conn) {
+        if (!connections.find(c => c.peer === conn.peer)) {
+            connections.push(conn);
+            updateUI();
+        }
+        conn.on('data', (data) => {
+            if (data.type === 'DN') {
+                startAudio();
+            } else {
+                stopAudio();
+                handleInput(data.dur);
+            }
+        });
+    }
+
+    // 3. SEND SIGNALS
+    const key = document.getElementById('keyer');
+    let startT, buffer = "", decodeT;
+
+    key.onmousedown = (e) => { e.preventDefault(); transmit('DN'); };
+    key.onmouseup = (e) => { e.preventDefault(); transmit('UP'); };
+    key.ontouchstart = (e) => { e.preventDefault(); transmit('DN'); };
+    key.ontouchend = (e) => { e.preventDefault(); transmit('UP'); };
+
+    function transmit(type) {
+        if(!audioCtx) audioCtx = new AudioContext();
+        if(audioCtx.state === 'suspended') audioCtx.resume();
+
+        if (type === 'DN') {
+            startAudio();
+            startT = Date.now();
+            connections.forEach(c => c.send({type: 'DN'}));
+        } else {
+            stopAudio();
+            let d = Date.now() - startT;
+            connections.forEach(c => c.send({type: 'UP', dur: d}));
+            handleInput(d);
+        }
+    }
+
+    // 4. SOUND & TRANSLATION
+    let osc, gain;
+    function startAudio() {
+        if(!audioCtx) audioCtx = new AudioContext();
+        osc = audioCtx.createOscillator();
+        gain = audioCtx.createGain();
+        osc.frequency.value = 750;
+        gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        osc.start();
+    }
+
+    function stopAudio() {
+        if(osc) { osc.stop(); osc = null; }
+    }
+
+    function handleInput(dur) {
+        buffer += (dur > 180) ? "-" : ".";
+        document.getElementById('raw-morse').innerText = buffer;
+        clearTimeout(decodeT);
+        decodeT = setTimeout(() => {
+            const char = MORSE_DATA[buffer] || "?";
+            const txt = document.getElementById('translated-text');
+            if (txt.innerText === "RX READY") txt.innerText = "";
+            txt.innerText += char;
+            buffer = "";
+            document.getElementById('raw-morse').innerText = "";
+        }, 750);
+    }
+
+    function scanForPeers() {
+        // Simplified scanner: Attempt to connect to a range of possible IDs
+        // In a pro version, you would fetch this list from a tiny JSON file on GitHub
+        for(let i=0; i<10; i++) {
+            let target = prefix + (Math.floor(Math.random() * 10) * 100 + i*10); 
+            if(target !== myId) {
+                let conn = peer.connect(target);
+                conn.on('open', () => setupConn(conn));
+            }
+        }
+    }
+
+    function updateUI() {
+        document.getElementById('count').innerText = "NODES: " + connections.length;
+        document.getElementById('peer-list').innerText = "Linked to: " + connections.map(c => c.peer).join(', ');
+    }
+</script>
+</body>
+</html>
